@@ -8,3 +8,10 @@ astrbot_version: ">=4.29.0,<5"
 support_platforms:
   - aiocqhttp
 repo: https://github.com/threeluxi-star/astrbot_plugin_lumina
+category: ai_context
+tags:
+  - QQ
+  - 群聊
+  - 长期记忆
+  - 人格
+  - 拟人
