@@ -2,12 +2,13 @@
 
 import asyncio
 import json
-import logging
 import secrets
 import time
 from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
+
+from astrbot.api import logger
 
 from .routing import Router
 from .vision import decode, prepare
@@ -144,7 +145,7 @@ class Sandbox:
     def __init__(self, cls):
         self.app = object.__new__(cls)
         self.app.context = VirtualContext()
-        self.app.logger = logging.getLogger("lumina.lab")
+        self.app.logger = logger
         self.app.setup({}, Path(":memory:"), simulation=True)
         self.app.routes = []
         self.wire = Wire()
