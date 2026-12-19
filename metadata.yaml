@@ -2,7 +2,7 @@ name: astrbot_plugin_lumina
 display_name: Lumina 灵光
 desc: "为 QQ 群聊和私聊提供原生人格、成长分支、群梗学习、群成员关系网、打断改口、个性化相处方式、链接与卡片预览、好友申请识别、主动私聊、旁听互动、表情识别与发送、存档分支、长期记忆、人格审核和多模型接入。"
 short_desc: "群聊统一主会话、图文打断、同人格记忆本、关系网与交友审核"
-author: Lumina
+author: 白伤
 version: "1.0.0"
 astrbot_version: ">=4.29.0,<5"
 support_platforms:
@@ -11,7 +11,7 @@ repo: https://github.com/threeluxi-star/astrbot_plugin_lumina
 category: ai_context
 tags:
   - QQ
-  - 群聊
+  - 群聊私聊不同人设
   - 长期记忆
-  - 人格
+  - 自迭代人格
   - 拟人
