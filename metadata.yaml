@@ -7,3 +7,4 @@ version: "1.0.0"
 astrbot_version: ">=4.29.0,<5"
 support_platforms:
   - aiocqhttp
+repo: https://github.com/threeluxi-star/astrbot_plugin_lumina
