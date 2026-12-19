@@ -1,0 +1,219 @@
+{
+  "direct_protocol": {
+    "description": "自定义直连协议",
+    "type": "string",
+    "options": [
+      "openai",
+      "gemini"
+    ],
+    "default": "openai",
+    "hint": "仅对在 Lumina 视图中选择自定义直连的会话生效。"
+  },
+  "direct_base": {
+    "description": "直连接口地址",
+    "type": "string",
+    "default": "",
+    "hint": "填写服务商的 HTTPS 基础地址。OpenAI 兼容接口通常以 /v1 结尾，Gemini 可填服务根地址。地址中不要包含密钥或查询参数。"
+  },
+  "direct_key": {
+    "description": "直连 API 密钥",
+    "type": "string",
+    "default": "",
+    "hint": "建议用服务器环境变量 LUMINA_API_KEY。此处填写的密钥由 AstrBot 插件配置保存，管理人员可见。"
+  },
+  "direct_model": {
+    "description": "直连模型 ID",
+    "type": "string",
+    "default": "",
+    "hint": "使用服务商提供的完整模型标识。"
+  },
+  "direct_max_tokens": {
+    "description": "直连最大输出 token",
+    "type": "int",
+    "default": 8192,
+    "hint": "64～65536，实际支持的上限由模型决定。"
+  },
+  "direct_temperature": {
+    "description": "直连温度",
+    "type": "float",
+    "default": 0.8,
+    "hint": "0～2。"
+  },
+  "vision_provider": {
+    "description": "视觉模型提供商 ID",
+    "type": "string",
+    "default": "",
+    "hint": "使用 AstrBot 已配置的多模态提供商 ID，留空跟随会话当前模型。仅在会话中开启图片识别后生效。"
+  },
+  "review_admin": {
+    "description": "人格审核管理员 QQ",
+    "type": "string",
+    "default": "",
+    "hint": "须为 AstrBot 管理员。留空默认取会话配置的首位数字管理员。仅在会话允许审核私信时通知，未配置可在面板审核。"
+  },
+  "allowed_groups": {
+    "description": "启用的 QQ 群号",
+    "type": "list",
+    "default": [],
+    "hint": "每项填一个群号。留空表示允许所有已接入的群。主动聊天、复读和戳一戳仍需在插件页面逐群开启。"
+  },
+  "private_enabled": {
+    "description": "启用私聊",
+    "type": "bool",
+    "default": true,
+    "hint": "允许处理已有私聊。主动联系默认关闭，需在「主动私聊」逐个好友确认开启。关闭此全局开关后，计划停止发送。"
+  },
+  "history_admin_only": {
+    "description": "仅 AstrBot 管理员可查群历史",
+    "type": "bool",
+    "default": true,
+    "hint": "指直接读取群内旧消息。群成员仍能在允许的会话中明确请求阅读自己提供或引用的转发卡片。"
+  },
+  "timezone_offset": {
+    "description": "时区偏移（UTC 小时）",
+    "type": "int",
+    "default": 8,
+    "hint": "用于每日好感额度、回看时间与群聊免打扰，范围 -12 到 14。"
+  },
+  "max_hourly": {
+    "description": "每群每小时自动互动上限",
+    "type": "int",
+    "default": 4,
+    "hint": "主动聊天、复读、拍一拍和撤回回应共用，范围 1 到 30。"
+  },
+  "model_timeout": {
+    "description": "回看和自动发言的模型超时（秒）",
+    "type": "int",
+    "default": 90,
+    "hint": "范围 10 到 300。调用会话当前的 AstrBot 模型，不需要单独填写密钥。"
+  },
+  "ag_enabled": {
+    "description": "允许使用反重力 CLI（可选）",
+    "type": "bool",
+    "default": false,
+    "hint": "仅在本机已安装并登录兼容的官方 CLI 后开启。开启此项不会启动程序，需在会话中单独选择。"
+  },
+  "ag_path": {
+    "description": "反重力 CLI 可执行文件",
+    "type": "string",
+    "default": "",
+    "hint": "可留空从服务进程的 PATH 查找 agy 或 antigravity，或填写绝对路径。不要填写命令行或启动脚本。"
+  },
+  "ag_default_model": {
+    "description": "反重力默认模型 ID",
+    "type": "string",
+    "default": "",
+    "hint": "填写本机版本支持的模型 ID。模型和思考强度可在每个会话单独设置。"
+  },
+  "ag_effort_suffix": {
+    "description": "给 CLI 模型 ID 追加思考强度后缀",
+    "type": "bool",
+    "default": true,
+    "hint": "适用于要求模型名称带强度后缀的版本。"
+  },
+  "private_users": {
+    "description": "私聊白名单",
+    "type": "list",
+    "default": [],
+    "hint": "每项一个 QQ 号，留空使用 AstrBot 允许的全部私聊。"
+  },
+  "ag_alias": {
+    "description": "兼容旧的 ag 指令",
+    "type": "bool",
+    "default": false,
+    "hint": "当没有其他程序处理 /ag 或同名指令时再打开。默认只使用 lumina 和灵光。"
+  },
+  "default_group_persona": {
+    "description": "新群聊默认原生人格 ID",
+    "type": "string",
+    "default": "",
+    "hint": "仅对首次登记的群聊生效，留空跟随 AstrBot。"
+  },
+  "default_private_persona": {
+    "description": "新私聊默认原生人格 ID",
+    "type": "string",
+    "default": "",
+    "hint": "仅对首次登记的私聊生效，留空跟随 AstrBot。"
+  },
+  "inbound_notify": {
+    "description": "私信通知管理员收到好友申请",
+    "type": "bool",
+    "default": true,
+    "hint": "收到 QQ 好友申请时向审核管理员发送线索与角色看法，仍需在面板手动同意或拒绝。"
+  },
+  "auto_group_branch": {
+    "type": "bool",
+    "description": "为绑定人格的群聊自动创建独立成长分支",
+    "default": true,
+    "hint": "关闭只阻止新建，已有分支保留。"
+  },
+  "studio_key": {
+    "type": "string",
+    "description": "Google AI Studio 独立备用密钥",
+    "default": "",
+    "hint": "仅作备用。优先在服务端环境变量 LUMINA_STUDIO_KEY 中保存。留空不会借用其他接口密钥。"
+  },
+  "studio_model": {
+    "type": "string",
+    "description": "Google AI Studio 备用模型 ID",
+    "default": "",
+    "hint": "按你在服务商开通的模型填写。要在具体会话选择该备用通道才会启用。"
+  },
+  "deepseek_key": {
+    "type": "string",
+    "description": "DeepSeek 独立备用密钥",
+    "default": "",
+    "hint": "仅作备用。优先在服务端环境变量 LUMINA_DEEPSEEK_KEY 中保存。留空不会借用其他接口密钥。"
+  },
+  "deepseek_model": {
+    "type": "string",
+    "description": "DeepSeek 备用模型 ID",
+    "default": "",
+    "hint": "按你在服务商开通的模型填写。要在具体会话选择该备用通道才会启用。"
+  },
+  "network_probe_host": {
+    "type": "string",
+    "description": "可选的网络恢复检测域名",
+    "default": "",
+    "hint": "仅在会话开启网络探测时做 DNS 解析，不提交聊天内容。填写你使用的模型服务域名，不带协议、路径和密钥。"
+  },
+  "gpt_base": {
+    "description": "可选 GPT 兼容桥接地址（OpenAI Chat Completions 基址）",
+    "type": "string",
+    "default": ""
+  },
+  "gpt_key": {
+    "description": "GPT 桥接专用密钥（也可使用 LUMINA_GPT_KEY）",
+    "type": "string",
+    "default": "",
+    "hint": "建议用服务器环境变量 LUMINA_GPT_KEY。此处填写的密钥由 AstrBot 插件配置保存，管理人员可见。"
+  },
+  "gpt_model": {
+    "description": "GPT 桥接默认模型 ID",
+    "type": "string",
+    "default": ""
+  },
+  "gpt_models": {
+    "description": "允许各会话选择的其他 GPT 桥接模型 ID",
+    "type": "list",
+    "default": []
+  },
+  "ag_cleanup": {
+    "type": "bool",
+    "default": false,
+    "description": "允许在剧情面板手动清理本插件已淘汰的反重力原生副本",
+    "hint": "只接受指定绝对路径的 CLI。实际清理不可撤销，保留在用检查点。"
+  },
+  "context_windows": {
+    "type": "list",
+    "default": [],
+    "description": "模型上下文窗口（每项填 模型ID=总token数 或 提供商ID=总token数）",
+    "hint": "结合实际用量和会话预算设置存档容量。仅缩小回放范围，不会自动增加会话预算。"
+  },
+  "rp_alias": {
+    "type": "bool",
+    "default": false,
+    "description": "兼容 /rp 人格和存档指令",
+    "hint": "关闭时由 AstrBot 其他插件处理，开启后仍检查管理权限。"
+  }
+}

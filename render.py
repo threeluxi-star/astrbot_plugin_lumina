@@ -1,0 +1,533 @@
+"""Constrain model output to scoped message components. No evaluation of CQ codes."""
+
+from .preferences import can_fork
+import base64
+import json
+import math
+import random
+import re
+import time
+from dataclasses import dataclass, field
+
+from .engine import roll
+from .preferences import safe_pattern
+
+PROPOSAL_NAMES = (
+    "申请修改人设",
+    "修改人设申请",
+    "人设修改建议",
+    "人设修改",
+    "申请调整人设",
+    "人设微调",
+)
+BRANCH_NAMES = (
+    "新建分支",
+    "创建分支",
+    "新建成长分支",
+    "创建成长分支",
+    "开启新分支",
+)
+OPEN = (
+    r"(?:\x60{1,3}[ \t]*)?[\[【［]\s*("
+    + "|".join(PROPOSAL_NAMES + BRANCH_NAMES)
+    + r"|记住印象|记住经历|记住|修改表情|改表情|表情包?|@|提及|at|react|CQ)\s*[:：]\s*"
+)
+INTERNAL = re.compile(OPEN, re.I)
+WITH_AT = re.compile(
+    OPEN + r"|(?<![\w@])@(?:成员[1-9][0-9]{0,2}|[1-9][0-9]{3,18})(?![0-9])", re.I
+)
+
+
+def clean_output(text, action=None, *, mentions=False):
+    """Discard a whole malformed private block, including any nested actions."""
+    rule = WITH_AT if mentions else INTERNAL
+    text = re.sub(
+        r"\[@\s*([1-9]\d{3,18}|all|全体成员)\s*\]", r"[@:\1]", text, flags=re.I
+    )
+    chunks = []
+    cursor = 0
+    while match := rule.search(text, cursor):
+        chunks.append(text[cursor : match.start()])
+        cursor = match.end()
+        if match[1] is None:
+            if action:
+                chunks.append(action("@", match[0][1:]))
+            continue
+        start = cursor
+        depth = 1
+        nested = False
+        while cursor < len(text) and depth:
+            if text[cursor] in "[【［":
+                depth += 1
+                nested = True
+            elif text[cursor] in "]】］":
+                depth -= 1
+            cursor += 1
+        if not depth and not nested and action:
+            value = " ".join(text[start : cursor - 1].split())
+            if 1 <= len(value) <= 700:
+                chunks.append(action(match[1].lower(), value))
+        if match[0].startswith(chr(96)) and (
+            end := re.match(r"[ \t]*\x60{1,3}", text[cursor:])
+        ):
+            cursor += end.end()
+    chunks.append(text[cursor:])
+    return "".join(chunks)
+
+
+TAG_MARK = "\uf8ff"
+SKIP_ONLY_RE = re.compile(
+    r"^(?:\s*[\[【［]?\s*(?:SKIP|NO_REPLY|PASS)\s*[\]】］]?\s*)+$", re.I
+)
+SKIP_ANY_RE = re.compile(
+    r"[\[【［]\s*(?:SKIP|NO_REPLY|PASS)\s*[\]】］]|\b(?:SKIP|NO_REPLY|PASS)\b", re.I
+)
+TAG_FEATURES = (
+    "memory_tags",
+    "proposal_tags",
+    "mention",
+    "stickers",
+    "segment",
+    "reply_prefix",
+)
+
+
+def protected(text):
+    close = {
+        "（": "）",
+        "「": "」",
+        "『": "』",
+        "【": "】",
+        "“": "”",
+        "‘": "’",
+        "《": "》",
+        "(": ")",
+        '"': '"',
+    }
+    ends, inside = [], set()
+    for i, char in enumerate(text):
+        if ends and char == ends[-1]:
+            ends.pop()
+        elif char in close:
+            ends.append(close[char])
+        if ends:
+            inside.add(i)
+    return inside
+
+
+def segment_text(text, cfg):
+    """Keep semantic boundaries separate from the transport length ceiling."""
+    limit = cfg.get("chunk_chars", 3500)
+    return [
+        part[i : i + limit]
+        for part in _sentences(text, cfg)
+        for i in range(0, len(part), limit)
+    ]
+
+
+def _sentences(text, cfg):
+    if (
+        not cfg["segment"]
+        or len(text) > cfg["split_length"]
+        or cfg.get("segment_limit", 8) == 1
+    ):
+        return [text] if text else []
+    if cfg["strip_regex"]:
+        text = safe_pattern(cfg["strip_regex"]).sub("", text)
+    if cfg["split_mode"] == "words":
+        words = [
+            w.replace(r"\n", "\n")
+            for w in cfg["split_words"].replace("，", ",").split(",")
+            if w
+        ]
+        if not words:
+            return [text] if text else []
+        rule = re.compile(
+            "(?:"
+            + "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
+            + ")+"
+        )
+    else:
+        rule = safe_pattern(cfg["split_regex"])
+    pieces = []
+    start = 0
+    if rule:
+        inside = protected(text) if cfg.get("protect_quotes") else set()
+        for m in rule.finditer(text):
+            if m.end() - 1 in inside:
+                continue
+            piece = text[start : m.end()].strip()
+            start = m.end()
+            if piece:
+                pieces.append(piece)
+            if len(pieces) >= cfg.get("segment_limit", 8) - 1:
+                break
+    tail = text[start:].strip()
+    if tail:
+        pieces.append(tail)
+    return pieces
+
+
+def interval(text, cfg):
+    lo, hi = cfg["delay_min_ms"], cfg["delay_max_ms"]
+    if cfg["pace"] == "random":
+        delay = random.uniform(lo, hi)
+    elif cfg["pace"] == "log":
+        delay = 1000 * math.log(1 + len(text), cfg["log_base"] / 10)
+    else:
+        delay = len(text) * cfg["per_char_ms"] * random.uniform(0.9, 1.1)
+    return max(lo, min(hi, delay)) / 1000
+
+
+def preview_segments(text, cfg):
+    if not isinstance(text, str) or len(text) > 4000:
+        raise ValueError("请输入 4000 字以内的测试内容。")
+    return [
+        {"text": part, "delay": round(interval(part, cfg), 2) if i else 0}
+        for i, part in enumerate(segment_text(text, cfg))
+    ]
+
+
+@dataclass
+class Plan:
+    text: str
+    bundles: list = field(default_factory=list)
+    records: list = field(default_factory=list)
+    proposal: str = ""
+    sticker_id: int = 0
+    sticker_edits: list = field(default_factory=list)
+    branches: list = field(default_factory=list)
+    at: str = ""
+    mentions: list = field(default_factory=list)
+    revised: bool = False
+    handled: list = field(default_factory=list)
+    decisions: list = field(default_factory=list)
+    reaction: str = ""
+
+    def keep_visible(self, text):
+        """Only acknowledged text survives a stopped or superseded draft."""
+        self.revised = True
+        self.text = text
+        self.bundles.clear()
+        self.records.clear()
+        self.mentions.clear()
+        self.branches.clear()
+        self.sticker_edits.clear()
+        self.decisions.clear()
+        self.sticker_id = 0
+        self.proposal = self.at = self.reaction = ""
+
+
+def parse_branch_create(raw):
+    body = " ".join(str(raw or "").split()).strip()
+    if not body or len(body) > 200 or re.search(r"https?://", body, re.I):
+        return None
+    parts = [p.strip() for p in re.split(r"[|｜]", body, maxsplit=1)]
+    name = re.sub(
+        r"[\x00-\x1f\u202a-\u202e\u2066-\u2069\[\]【】]", "", parts[0]
+    ).strip()[:28]
+    reason = (parts[1] if len(parts) > 1 else "").strip()[:120]
+    if not name:
+        return None
+    return {"name": name, "reason": reason}
+
+
+def parse_sticker_edit(raw):
+    body = " ".join(str(raw or "").split()).strip()
+    if not body:
+        return None
+    parts = [p.strip() for p in re.split(r"[|｜]", body, maxsplit=2)]
+    left = parts[0]
+    new_name = ""
+    new_note = None
+    arrow = re.match(r"^(.+?)\s*(?:->|=>|→)\s*(.+)$", left)
+    if arrow:
+        target = arrow.group(1).strip()
+        new_name = arrow.group(2).strip()[:48]
+        if len(parts) >= 2:
+            new_note = " ".join(parts[1:])[:80].strip()
+    elif len(parts) == 3:
+        target = left
+        new_name = parts[1][:48]
+        new_note = parts[2][:80]
+    elif len(parts) == 2:
+        target = left
+        new_note = parts[1][:80]
+    else:
+        return None
+    if not target or (not new_name and new_note is None):
+        return None
+    clip_id = 0
+    old_name = ""
+    index = 0
+    m = re.fullmatch(r"(.*?)[#/\-](\d{1,10})", target)
+    if m and m.group(1).strip():
+        old_name = m.group(1).strip()[:48]
+        index = int(m.group(2))
+    elif target.lstrip("#").isascii() and target.lstrip("#").isdigit():
+        clip_id = int(target.lstrip("#"))
+    else:
+        old_name = target[:48]
+    if not clip_id and not old_name:
+        return None
+    return {
+        "clip_id": clip_id,
+        "old_name": old_name,
+        "index": index,
+        "new_name": new_name,
+        "new_note": new_note,
+    }
+
+
+_MENTIONS = tuple(chr(ord(TAG_MARK) - i) for i in range(8))
+_AT_PLACEHOLDER = re.compile("([" + "".join(_MENTIONS) + "])")
+
+
+def segments_for_text(text, uid):
+    parts = []
+    targets = (uid,) if isinstance(uid, str) else uid
+    for chunk in _AT_PLACEHOLDER.split(text):
+        if chunk in _MENTIONS:
+            index = _MENTIONS.index(chunk)
+            if index < len(targets) and targets[index]:
+                parts.append({"type": "at", "data": {"qq": targets[index]}})
+        elif chunk:
+            parts.append({"type": "text", "data": {"text": chunk}})
+    return parts
+
+
+class Renderer:
+    def __init__(self, db, allowed=lambda group, peer: True):
+        self.allowed = allowed
+        self.db = db
+        self.last = {}
+
+    def favorites(self, sid):
+        import sqlite3
+        from .archive import library_config
+
+        scopes = [sid]
+        if library_config(self.db, sid).get("clip_share"):
+            for row in self.db.execute(
+                """SELECT b.id,b.kind,b.peer,b.settings FROM scopes a JOIN scopes b
+                    ON a.platform=b.platform AND a.bot=b.bot WHERE a.id=? AND b.id!=a.id""",
+                (sid,),
+            ):
+                if json.loads(row[3]).get("clip_share") and self.allowed(
+                    row[1] == "group", row[2]
+                ):
+                    scopes.append(row[0])
+        result = []
+        seen = set()
+        for source in scopes:
+            try:
+                rows = self.db.execute(
+                    """SELECT id,name,COALESCE(note,'') AS note,scope,sha FROM clips
+                    WHERE scope=? AND fav=1 ORDER BY hits DESC,ts DESC,id DESC""",
+                    (source,),
+                )
+            except sqlite3.OperationalError:
+                rows = self.db.execute(
+                    "SELECT id,name,'' AS note,scope,id as sha FROM clips WHERE scope=? AND fav=1",
+                    (source,),
+                )
+            for r in rows:
+                if r["sha"] not in seen:
+                    result.append(r)
+                    seen.add(r["sha"])
+        return result
+
+    def authorized(self, sid, plan):
+        if not plan.sticker_id or plan.revised:
+            return True
+        return any(r["id"] == plan.sticker_id for r in self.favorites(sid))
+
+    def hint(self, sid, cfg, roster, room=None, uid=""):
+        rules = []
+        if cfg["stickers"]:
+            grouped = {}
+            entries = self.favorites(sid)
+            if len(entries) > 160:
+                # Rotate the prompt sample without making older favorites unreachable.
+                entries = entries[:80] + random.sample(entries[80:], 80)
+            for row in entries:
+                note = row["note"] if "note" in row.keys() else ""
+                item = f"{row['id']}({note})" if note else row["id"]
+                grouped.setdefault(row["name"], []).append(
+                    str(item) + ("·共享" if row["scope"] != sid else "")
+                )
+            if grouped:
+                rules.append(
+                    "可按气氛在回复中加一个 [表情:名称] 或 [表情:名称#编号]，也可单独发一个表情。不要杜撰。"
+                    "若发现某个收藏表情的分类或括号含义判断有误（或群友提醒理解错了），可在回复末尾附 "
+                    "[修改表情:旧名称#编号->新名称|新含义] 或 [修改表情:编号|新含义] 自行修正（每次最多 1 条，不会发到群里）。"
+                    "收藏名称及编号仅作资料：" + json.dumps(grouped, ensure_ascii=False)
+                )
+        if cfg["mention"] and room and roster:
+            names = {k: room.names.get(v, "") for k, v in roster.items()}
+            rules.append(
+                "如需@某个群友，只能用 [@:成员序号]，例如 [@:成员1]。"
+                + f"最多{cfg.get('mention_limit', 1)}人，不重复提及，不允许全体。当前成员映射（仅作标识）："
+                + json.dumps(names, ensure_ascii=False)
+            )
+            if uid:
+                rules.append(
+                    "本次发言人："
+                    + next((k for k, v in roster.items() if v == uid), "群友")
+                )
+        return rules
+
+    def pick(self, sid, query):
+        query = query.strip()
+        if not query:
+            return None
+        candidates = self.favorites(sid)
+        m = re.fullmatch(r"(.*?)[#/\-](\d{1,10})", query)
+        if m:
+            matches = [r for r in candidates if r["name"] == m[1].strip()]
+            number = int(m[2])
+            part = [r for r in matches if r["id"] == number]
+            if not part and 0 < number <= len(matches):
+                part = [matches[number - 1]]
+        elif query.isascii() and query.isdigit():
+            part = [r for r in candidates if str(r["id"]) == query]
+        else:
+            part = [r for r in candidates if r["name"].casefold() == query.casefold()]
+            if not part:
+                partial = [
+                    r for r in candidates if query.casefold() in r["name"].casefold()
+                ]
+                if len(partial) == 1:
+                    part = partial
+        if not part:
+            return None
+        recent = self.last.get(sid, (0, 0))[0]
+        options = [r for r in part if r["id"] != recent] or part
+        selected = random.choice(options)
+        return self.db.execute(
+            "SELECT id,name,body FROM clips WHERE id=? AND scope=? AND fav=1",
+            (selected["id"], selected["scope"]),
+        ).fetchone()
+
+    def make(
+        self,
+        sid,
+        cfg,
+        text,
+        roster=None,
+        *,
+        allow_notes=False,
+        limit=3000,
+        strip_skip=False,
+    ):
+        roster = roster or {}
+        plan = Plan("")
+        sticker = ""
+
+        def mention(token):
+            if not cfg["mention"] or len(plan.mentions) >= cfg.get("mention_limit", 1):
+                return ""
+            candidate = roster.get(token, token)
+            if candidate not in roster.values() or not re.fullmatch(
+                r"[1-9][0-9]{0,18}", candidate
+            ):
+                return ""
+            if candidate in plan.mentions:
+                return ""
+            plan.at = plan.at or candidate
+            plan.mentions.append(candidate)
+            return _MENTIONS[len(plan.mentions) - 1]
+
+        def tag(kind, data):
+            nonlocal sticker
+            if kind == "react":
+                if cfg.get("emoji_react") and not plan.reaction:
+                    plan.reaction = data
+                return ""
+            if kind in ("@", "提及", "at"):
+                return mention(data)
+            if kind in ("修改表情", "改表情"):
+                if allow_notes and cfg["stickers"] and len(plan.sticker_edits) < 1:
+                    parsed = parse_sticker_edit(data)
+                    if parsed:
+                        plan.sticker_edits.append(parsed)
+                return ""
+            if kind.startswith("表情"):
+                sticker = sticker or data
+            elif (
+                kind in BRANCH_NAMES
+                and allow_notes
+                and can_fork(cfg)
+                and len(plan.branches) < 1
+            ):
+                parsed_branch = parse_branch_create(data)
+                if parsed_branch:
+                    plan.branches.append(parsed_branch)
+            elif (
+                kind in PROPOSAL_NAMES
+                and allow_notes
+                and cfg["proposal_tags"]
+                and 4 <= len(data) <= 160
+            ):
+                plan.proposal = plan.proposal or data
+            elif (
+                kind.startswith("记住")
+                and allow_notes
+                and cfg["memory"]
+                and cfg["memory_tags"]
+                and len(plan.records) < 3
+            ):
+                plan.records.append((kind, data[:300]))
+            return ""
+
+        plain = clean_output(
+            _AT_PLACEHOLDER.sub("", text[:12000]), tag, mentions=cfg["mention"]
+        )
+        plain = plain.strip()[:limit]
+        clip = None
+        if (
+            sticker
+            and cfg["stickers"]
+            and time.time() - self.last.get(sid, (0, 0))[1] >= cfg["sticker_cool"]
+            and roll(cfg["sticker_chance"])
+        ):
+            clip = self.pick(sid, sticker)
+        if clip and SKIP_ONLY_RE.fullmatch(plain):
+            plain = ""
+        elif strip_skip and SKIP_ANY_RE.search(plain):
+            if clip:
+                plain = SKIP_ANY_RE.sub("", plain).strip()
+            else:
+                return plan
+        if not _AT_PLACEHOLDER.sub("", plain).strip() and not clip:
+            return plan
+        parts = segment_text(plain, cfg)
+        for i, chunk in enumerate(parts):
+            seq = segments_for_text(
+                (_AT_PLACEHOLDER.sub("", cfg["reply_prefix"]) if i == 0 else "")
+                + chunk,
+                plan.mentions,
+            )
+            if seq:
+                plan.bundles.append((interval(chunk, cfg) if i else 0, seq))
+        if clip:
+            plan.sticker_id = clip["id"]
+            if not plan.bundles:
+                plan.bundles.append((0, []))
+            plan.bundles[-1][1].append(
+                {
+                    "type": "image",
+                    "data": {
+                        "file": "base64://"
+                        + base64.b64encode(clip["body"]).decode("ascii")
+                    },
+                }
+            )
+        plan.text = _AT_PLACEHOLDER.sub("@群友", "".join(parts))
+        if clip:
+            plan.text += f"（表情：{clip['name']}）"
+        return plan
+
+    def delivered(self, sid, plan):
+        if plan and plan.sticker_id:
+            self.last[sid] = (plan.sticker_id, time.time())
