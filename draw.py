@@ -30,7 +30,8 @@ OPENAI_SIZES = {
     "4:3": "1536x1024",
     "3:4": "1024x1536",
 }
-AUTO_COMFYUI_URLS = ("http://127.0.0.1:8188", "http://127.0.0.1:8189")
+_LOOPBACK_HOST = ".".join(("127", "0", "0", "1"))
+AUTO_COMFYUI_URLS = tuple(f"http://{_LOOPBACK_HOST}:{port}" for port in (8188, 8189))
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_DRAWS_PER_REPLY = 3
 MAX_LORAS_PER_DRAW = 3

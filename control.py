@@ -796,7 +796,11 @@ class Control:
             await h.direct.generate(
                 "仅回复 OK", "独立连通测试，无聊天材料。", bridge=cfg
             )
-            return "GPT 兼容桥接已返回有效文字。"
+            return (
+                "本机 Codex CLI 已返回有效文字。"
+                if h.direct.bridge_status().get("mode") == "codex_cli"
+                else "GPT 兼容桥接已返回有效文字。"
+            )
         if action == "upload_clip":
             return await h.media.upload(sid, rev, body)
         if action == "download_clip":

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Lumina 灵光 · 会话管理</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 52 52" width="46" height="46" aria-hidden="true">
+          <defs><linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#b0a2ff"/><stop offset="1" stop-color="#6446db"/></linearGradient></defs>
+          <rect width="52" height="52" rx="17" fill="url(#sky)"/>
+          <ellipse cx="26" cy="27" rx="21" ry="7" transform="rotate(-32 26 27)" fill="none" stroke="#ede6ff" stroke-width="1.7"/>
+          <path d="M25 8 Q26 23 42 25 Q27 27 25 43 Q23 27 9 25 Q23 23 25 8Z" fill="white"/>
+          <circle cx="40" cy="11" r="2.6" fill="#99ffe5"/>
+        </svg>
+        <div><h1>Lumina <span>灵光</span></h1><small>QQ 会话管理</small></div>
+      </div>
+      <div class="toolbar">
+        <button type="button" id="refresh" title="刷新" aria-label="刷新"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg></button>
+        <button type="button" id="guide">新手指南</button>
+        <button type="button" id="lab">测试台</button>
+        <button type="button" id="help">指令</button>
+        <button type="button" id="personas" class="primary">人格列表</button>
+      </div>
+    </header>
+    <div id="announce" role="status" aria-live="polite"></div>
+    <div id="app" aria-busy="true"><div class="loading">正在通过 AstrBot 读取会话…</div></div>
+  </div>
+  <dialog id="modal"></dialog>
+  <dialog id="ask" aria-labelledby="question">
+    <p id="question"></p>
+    <form method="dialog" class="act section">
+      <button value="no" autofocus>取消</button><button value="yes" class="primary">确定</button>
+    </form>
+  </dialog>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
