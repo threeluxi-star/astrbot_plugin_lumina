@@ -423,9 +423,10 @@ function render(){
     <div><small>累计交流</small><strong>${m.reduce((v,x)=>v+x.turns,0)}</strong></div>
     <div><small>转发上限</small><strong>${s.forward_limit} 条</strong></div></div>
     ${toggle("neutral","暂停角色扮演","暂停人格与专属记忆，不删除原生人格或历史档案。")}
+    ${toggle("clear_context_on_role_switch","切换人格时清空上下文","默认关闭（保留当前对话上下文）；开启后，通过面板或指令切换人格时会自动清空当前上下文与旁听缓冲。")}
     ${toggle("affinity","启用好感度","按成员记录交流和好感变化，在日常回复中使用专属称呼。")}
     ${toggle("score_auto","自动计分","关闭后继续使用已设置的好感和专属称呼。")}
-    <div class="note">在 AstrBot「人格设定」中创建或编辑人格，回到这里点击「刷新人格」。切换后，原有的好感、称呼和聊天上下文会保留。</div>
+    <div class="note">在 AstrBot「人格设定」中创建或编辑人格，回到这里点击「刷新人格」。默认保留原有好感、称呼和上下文；开启「切换人格时清空上下文」后，切换人格会同时开始新对话。</div>
     <div class="spaced"><b>当前互动</b><button type="button" class="ghost" data-tab="members">管理关系 →</button></div>
     <p class="muted">${r.kind==="group"?esc(rt.status)+" · 待判断 "+rt.pending+" 条"+(rt.hot?" · 热聊中":""):data.outreach?.settings?.enabled?"已启用主动私聊":"主动私聊已关闭"}</p>
     <details class="fold"><summary>本地会话管理</summary><p>移除本插件在当前会话保存的设置、剧情、成员、记忆和表情。再次收到消息时会按默认设置建立新会话。</p>
@@ -533,7 +534,18 @@ function render(){
       <div class="note">在 AstrBot「插件配置」填写服务商的协议、地址、密钥和模型。此配置可供多个会话选用。若另选视觉提供商，默认由它描述画面，再由当前角色接话。切换模型来源会清空本会话的直连短期对话和待反思样本。</div>${modelInfo()}`;
   }else if(tab==="media"){
     const clips=data.clips||[];
-    body=`<div class="section"><h3>图片识别</h3></div>
+    const dw=data.draw||{api:{},comfyui:{},running:0,queued:0};
+    const dc=dw.comfyui||{}, da=dw.api||{};
+    const drawBadge=dc.online?(dc.moss_ready?"本机 MOSS 就绪":"本机 ComfyUI 就绪"):da.ready?"通用 API 就绪":dc.checked?"未检测到后端":"待检测";
+    body=`<div class="hero">
+      <div class="spaced"><h3>🎨 自主生图（通用 API + 本机 ComfyUI / MOSS）</h3><span class="pill ${dc.online||da.ready?"ok":""}">${esc(drawBadge)}</span></div>
+      <small>本机 ComfyUI / MOSS：${dc.online?esc(dc.engine_label+" · "+dc.url+(dc.gpu&&dc.vram_gb?" · "+dc.gpu+" "+dc.vram_gb+"GB":"")+(dc.loras_count>0?" · LoRA "+dc.loras_count+" 个":"")):esc(dc.checked?(dc.error||"未检测到"):"点击下方按钮自动探测 127.0.0.1:8188 / 8189")}</small>
+      <small>通用 API：${da.ready?esc(da.protocol+" · "+da.model):esc(da.error||"未配置")}${dw.running||dw.queued?" · 队列 "+dw.running+"/"+dw.queued:""}</small>
+      <div class="links">${op("draw_probe","自动检测本机 ComfyUI / MOSS")}</div>
+      ${fields("draw")}
+      <div class="note">其他电脑无本地 ComfyUI/MOSS 时会自动跳过并走通用生图 API；API 密钥、自定义 ComfyUI 地址与工作流 JSON 请在 AstrBot「插件配置」填写。</div>
+    </div>
+    <div class="section"><h3>图片识别</h3></div>
       ${toggle("vision","使用视觉模型","直接提问、引用图片或回看记录时读取图片。模型可在插件全局设置中指定。")}
       ${number("picture_limit","普通图片上限",0,50,"张","单次最多 50 张，0 表示不识别普通图片。")}
       ${number("sticker_limit","表情包上限",0,50,"张","单次识别与自动学习共用，0 表示跳过。重复图片合并处理。")}
@@ -1572,6 +1584,7 @@ async function operate(b){
     };
     return;
   }
+  if(key==="draw_probe")return save({...base,action:key});
   if(key==="view")return readDetail({...scene,before:Number(b.dataset.before||0)});
   if(key==="try_segments")return inputDialog("分段测试","输入需要试切的回复","今天好开心。要一起出去吗？",text=>readDetail({...base,action:key,text}),true);
   if(key==="fork"||key==="rename")return inputDialog("分支名称","最多 48 字",item.scenes?.find(x=>x.id===id)?.title||"",submit);

@@ -9,7 +9,7 @@ MAX_ROUNDS = 2
 MAX_BATCH = 32
 DEFAULT_COALESCE_SEC = 0.15
 BAD_TEXT_RE = re.compile(
-    r"[\[【]\s*(?:CQ:|SKIP|NO_REPLY|申请修改人设|新建分支|创建分支|新建成长分支|创建成长分支|开启新分支|记住|修改表情)|\"(?:action|handled|intent|propose)\"\s*:|[\x00-\x08\x0b\x0c\x0e-\x1f]",
+    r"[\[【]\s*(?:CQ:|SKIP|NO_REPLY|申请修改人设|新建分支|创建分支|新建成长分支|创建成长分支|开启新分支|好感|好感度|情绪好感|记住|修改表情|画图|生图|绘制|draw|image)|\"(?:action|handled|intent|propose)\"\s*:|[\x00-\x08\x0b\x0c\x0e-\x1f]",
     re.I,
 )
 

@@ -3,11 +3,37 @@
 import asyncio
 import json
 import random
+import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+
+
+def normalize_role(role):
+    val = str(role or "").strip().lower()
+    return val if val in ("owner", "admin", "member") else ""
+
+
+def sanitize_title(title):
+    cleaned = re.sub(
+        r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\[\]【】]", "", str(title or "")
+    )
+    return " ".join(cleaned.split()).strip()[:24]
+
+
+def member_badge(role="", title=""):
+    r = normalize_role(role)
+    parts = []
+    if r == "owner":
+        parts.append("群主")
+    elif r == "admin":
+        parts.append("管理员")
+    t = sanitize_title(title)
+    if t:
+        parts.append("头衔:" + t)
+    return "·".join(parts)
 
 
 def within(hour, start, end):
@@ -31,6 +57,8 @@ class Entry:
     mentions: tuple = ()
     quote_uid: str = ""
     handled: bool = False
+    role: str = ""
+    title: str = ""
 
 
 @dataclass
@@ -57,6 +85,7 @@ class Room:
     status: str = "等待群消息"
     lines: deque = field(default_factory=lambda: deque(maxlen=30))
     names: dict = field(default_factory=dict)
+    profiles: dict = field(default_factory=dict)
     timestamps: dict = field(default_factory=dict)
     consumed: int = 0
     target: int = 0
@@ -79,6 +108,7 @@ class Room:
         self.media_recent.clear()
         self.lines.clear()
         self.names.clear()
+        self.profiles.clear()
         self.speakers.clear()
         self.same = ""
         self.serial += 1
@@ -107,6 +137,28 @@ class Room:
             self.speakers.clear()
             self.same = ""
 
+    def remember_profile(self, uid, role="", title=None, fetched=0.0):
+        uid = str(uid or "").strip()
+        if not uid:
+            return
+        prev = self.profiles.get(uid) or {}
+        clean_role = normalize_role(role) or prev.get("role", "")
+        if title is not None:
+            clean_title = sanitize_title(title)
+            next_title = clean_title or ("" if fetched > 0 else prev.get("title", ""))
+        else:
+            next_title = prev.get("title", "")
+        self.profiles[uid] = {
+            "role": clean_role,
+            "title": next_title,
+            "fetched": float(fetched) if fetched > 0 else float(prev.get("fetched") or 0.0),
+        }
+        if len(self.profiles) > 500:
+            self.profiles.pop(next(iter(self.profiles)))
+
+    def profile(self, uid):
+        return self.profiles.get(str(uid or "").strip()) or {}
+
     def add(
         self,
         cfg,
@@ -120,8 +172,17 @@ class Room:
         own=False,
         mentions=(),
         quote_uid="",
+        role="",
+        title="",
     ):
         name = "我" if own else " ".join(str(name or "").split())[:36]
+        clean_role = normalize_role(role)
+        clean_title = sanitize_title(title)
+        if not own and uid:
+            self.remember_profile(uid, role=clean_role, title=clean_title or None)
+            prof = self.profile(uid)
+            clean_role = clean_role or prof.get("role", "")
+            clean_title = clean_title or prof.get("title", "")
         line = Entry(
             self.serial,
             now,
@@ -133,6 +194,9 @@ class Room:
             own,
             tuple(mentions or ()),
             str(quote_uid or ""),
+            False,
+            clean_role,
+            clean_title,
         )
         self.lines.append(line)
         if not own:
@@ -205,6 +269,8 @@ class Room:
         defer_echo=False,
         mentions=(),
         quote_uid="",
+        role="",
+        title="",
     ):
         self.prune(cfg, now)
         self.serial += 1
@@ -238,6 +304,8 @@ class Room:
                 now,
                 mentions=mentions,
                 quote_uid=quote_uid,
+                role=role,
+                title=title,
             )
         if not defer_echo or direct:
             self.echo_epoch += 1
@@ -376,8 +444,18 @@ class Room:
             if not row.text and not row.quote:
                 continue
             who = "机器人" if row.own else ids.get(row.uid, "群友")
-            if names and not row.own and row.name:
-                who += "（" + row.name + "）"
+            if names and not row.own:
+                prof = self.profile(row.uid)
+                badge = member_badge(
+                    row.role or prof.get("role", ""),
+                    row.title or prof.get("title", ""),
+                )
+                if row.name and badge:
+                    who += "（" + row.name + "·" + badge + "）"
+                elif row.name:
+                    who += "（" + row.name + "）"
+                elif badge:
+                    who += "（" + badge + "）"
             elapsed = max(0, int(now - row.ts))
             rows.append([who, f"{elapsed}秒前", row.text, row.quote])
         if window:

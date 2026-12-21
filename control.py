@@ -20,6 +20,7 @@ BROWSE = {
     "上下文",
     "共享分支",
 }
+GROUP_MANAGER_COMMANDS = {"人设", "人格", "新对话"}
 COMMANDS = BROWSE | {
     "记忆",
     "水群",
@@ -32,6 +33,7 @@ COMMANDS = BROWSE | {
     "人格",
     "清空识图缓存",
     "通道",
+    "画图",
 }
 WEB = {
     "archive_now",
@@ -46,6 +48,7 @@ WEB = {
     "clear_buffer",
     "reset_routes",
     "clear_visuals",
+    "draw_probe",
     "cli_probe",
     "try_segments",
     "reconnect",
@@ -175,6 +178,9 @@ class Control:
             "model": "模型",
             "effort": "思考",
             "persona": "人设",
+            "生图": "画图",
+            "draw": "画图",
+            "image": "画图",
             "人设回滚": "人格回滚",
         }
         if re.fullmatch(r"(?:回看|查记录|聊天记录|history)[0-9]+条?", sub, re.I):
@@ -407,17 +413,57 @@ class Control:
         raise ValueError("不支持的分支操作。")
 
     async def message(self, event, scope, sub, arg):
-        sid, group, _, _, _ = scope
+        sid, group, _, uid, _ = scope
         h = self.h
         cfg, rev = h.store.settings(sid)
         umo = event.unified_msg_origin
-        if not event.is_admin() and not (not group and sub in BROWSE - {"共享分支"}):
+        if sub == "画图":
+            if not arg or arg.strip().lower() in ("状态", "status", "检测", "probe"):
+                force = arg.strip().lower() in ("检测", "probe")
+                probe = await h.draw.probe_comfyui(force=force)
+                return h.draw.format_status_text(cfg, probe=probe)
+            if not cfg.get("draw_enabled"):
+                return "当前会话未开启自主生图，请管理员在 Lumina 面板 →「图片与表情」中开启。"
+            from .draw import parse_draw_spec
+
+            spec = parse_draw_spec(arg)
+            if not spec:
+                return "画图描述无效。用法：lumina 画图 <画面描述>（不要包含网址，可加比例前缀如 16:9|星空下的海边）"
+            bot_api = getattr(event, "bot", None) or self.clients.get(sid)
+            if not bot_api:
+                return "当前无法获取发送接口，请稍后再试。"
+            msg_obj = getattr(event, "message_obj", None)
+            msg_id = str(getattr(msg_obj, "message_id", "") or "")
+            ok, reply = h.draw.schedule_delivery(
+                sid=sid,
+                scope=scope,
+                cfg=cfg,
+                spec=spec,
+                bot_api=bot_api,
+                uid=str(uid or ""),
+                reply_msg_id=msg_id,
+                notify_error=True,
+                is_admin=bool(event.is_admin()),
+            )
+            return reply
+        allowed = event.is_admin() or (not group and sub in BROWSE - {"共享分支"})
+        if not allowed and group and sub in GROUP_MANAGER_COMMANDS:
+            allowed = await h.groups.is_group_manager(event, scope)
+        if not allowed:
             return "此操作仅限 AstrBot 管理员。"
         if sub in ("人格", "人设"):
             if arg in ("无", "关闭"):
                 await self.boundary(sid, cfg)
                 h.configure(sid, rev, {"role": 0, "neutral": True})
-                return "本会话已暂停角色扮演，保留原有档案。"
+                current_cfg, _ = h.store.settings(sid)
+                cleared = await h.clear_context_after_role_switch(
+                    sid, cfg, current_cfg, umo=umo
+                )
+                return (
+                    "本会话已暂停角色扮演，保留原有档案，并已清空当前上下文。"
+                    if cleared
+                    else "本会话已暂停角色扮演，保留原有档案。"
+                )
             catalog = await h.native_catalog()
             match = next(
                 (
@@ -440,7 +486,15 @@ class Control:
             h.configure(
                 sid, rev, {"role": match["id"] if match else 0, "neutral": False}
             )
-            return "当前人格已更新。"
+            current_cfg, _ = h.store.settings(sid)
+            cleared = await h.clear_context_after_role_switch(
+                sid, cfg, current_cfg, umo=umo
+            )
+            return (
+                "当前人格已更新，并已清空当前上下文。"
+                if cleared
+                else "当前人格已更新。"
+            )
         if sub == "清缓冲":
             h.invalidate(sid)
             return "已清空本群旁听缓冲。"
@@ -756,6 +810,16 @@ class Control:
         if action == "clear_visuals":
             h.media.clear(sid)
             return "图片描述缓存已清空。"
+        if action == "draw_probe":
+            probe = await h.draw.probe_comfyui(force=True)
+            if probe.get("online"):
+                gpu = (
+                    f" · {probe['gpu']} {probe['vram_gb']}GB"
+                    if probe.get("gpu") and probe.get("vram_gb")
+                    else ""
+                )
+                return f"已检测到 {probe['engine_label']} ({probe['url']}){gpu}"
+            return f"未检测到本机 ComfyUI / MOSS：{probe.get('error') or '无响应'}"
         if action == "clear_buffer":
             h.invalidate(sid)
             return "旁听缓冲已清空。"

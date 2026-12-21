@@ -27,9 +27,25 @@ BRANCH_NAMES = (
     "创建成长分支",
     "开启新分支",
 )
+AFFINITY_NAMES = (
+    "好感",
+    "好感度",
+    "情绪好感",
+)
+DRAW_NAMES = (
+    "画图",
+    "生图",
+    "绘制",
+    "draw",
+    "image",
+)
+MAX_STICKERS_PER_REPLY = 3
+RECENT_STICKER_WINDOW = 5
+MAX_PROMPT_STICKERS = 240
+MAX_DRAWS_PER_REPLY = 3
 OPEN = (
     r"(?:\x60{1,3}[ \t]*)?[\[【［]\s*("
-    + "|".join(PROPOSAL_NAMES + BRANCH_NAMES)
+    + "|".join(PROPOSAL_NAMES + BRANCH_NAMES + AFFINITY_NAMES + DRAW_NAMES)
     + r"|记住印象|记住经历|记住|修改表情|改表情|表情包?|@|提及|at|react|CQ)\s*[:：]\s*"
 )
 INTERNAL = re.compile(OPEN, re.I)
@@ -195,8 +211,11 @@ class Plan:
     records: list = field(default_factory=list)
     proposal: str = ""
     sticker_id: int = 0
+    sticker_ids: list = field(default_factory=list)
     sticker_edits: list = field(default_factory=list)
     branches: list = field(default_factory=list)
+    draws: list = field(default_factory=list)
+    affinity: tuple | None = None
     at: str = ""
     mentions: list = field(default_factory=list)
     revised: bool = False
@@ -212,10 +231,27 @@ class Plan:
         self.records.clear()
         self.mentions.clear()
         self.branches.clear()
+        self.draws.clear()
         self.sticker_edits.clear()
+        self.sticker_ids.clear()
         self.decisions.clear()
         self.sticker_id = 0
+        self.affinity = None
         self.proposal = self.at = self.reaction = ""
+
+
+def parse_affinity_tag(raw):
+    body = " ".join(str(raw or "").split()).strip()
+    if not body or len(body) > 120 or re.search(r"https?://|\d{6,}", body, re.I):
+        return None
+    m = re.fullmatch(r"([+-]?\d+)(?:\s*[|｜:：,，]\s*(.*))?", body)
+    if not m:
+        return None
+    delta = max(-5, min(3, int(m.group(1))))
+    reason = re.sub(r"[\x00-\x1f\x7f\[\]【】]", "", (m.group(2) or "")).strip()[:24]
+    if not reason:
+        reason = "角色感到开心" if delta > 0 else "角色感到不快" if delta < 0 else "平淡交流"
+    return (delta, reason)
 
 
 def parse_branch_create(raw):
@@ -301,6 +337,7 @@ class Renderer:
         self.allowed = allowed
         self.db = db
         self.last = {}
+        self.recent = {}
 
     def favorites(self, sid):
         import sqlite3
@@ -338,31 +375,50 @@ class Renderer:
         return result
 
     def authorized(self, sid, plan):
-        if not plan.sticker_id or plan.revised:
+        if plan.revised:
             return True
-        return any(r["id"] == plan.sticker_id for r in self.favorites(sid))
+        ids = plan.sticker_ids or ([plan.sticker_id] if plan.sticker_id else [])
+        if not ids:
+            return True
+        allowed_ids = {r["id"] for r in self.favorites(sid)}
+        return all(i in allowed_ids for i in ids)
 
-    def hint(self, sid, cfg, roster, room=None, uid=""):
+    def hint(self, sid, cfg, roster, room=None, uid="", *, draw_hint=""):
         rules = []
         if cfg["stickers"]:
             grouped = {}
             entries = self.favorites(sid)
-            if len(entries) > 160:
+            if len(entries) > MAX_PROMPT_STICKERS:
                 # Rotate the prompt sample without making older favorites unreachable.
-                entries = entries[:80] + random.sample(entries[80:], 80)
+                half = MAX_PROMPT_STICKERS // 2
+                entries = entries[:half] + random.sample(entries[half:], half)
             for row in entries:
-                note = row["note"] if "note" in row.keys() else ""
+                note = (row["note"] if "note" in row.keys() else "")[:24]
                 item = f"{row['id']}({note})" if note else row["id"]
                 grouped.setdefault(row["name"], []).append(
                     str(item) + ("·共享" if row["scope"] != sid else "")
                 )
             if grouped:
                 rules.append(
-                    "可按气氛在回复中加一个 [表情:名称] 或 [表情:名称#编号]，也可单独发一个表情。不要杜撰。"
+                    "想精准指定某张画面时写 [表情:名称#编号]（尽量结合语境从整个分类里换着挑，不要总复读 #1/#2）；"
+                    "不挑具体画面时直接写 [表情:名称]，系统会自动避开近期发过的图轮换。"
+                    "平时单发 1 张即可，情绪激动或斗图时每条回复最多可带 3 个表情标签（自动去重并错开间隔发送），也可纯发表情。不要杜撰。"
                     "若发现某个收藏表情的分类或括号含义判断有误（或群友提醒理解错了），可在回复末尾附 "
                     "[修改表情:旧名称#编号->新名称|新含义] 或 [修改表情:编号|新含义] 自行修正（每次最多 1 条，不会发到群里）。"
                     "收藏名称及编号仅作资料：" + json.dumps(grouped, ensure_ascii=False)
                 )
+        if cfg.get("draw_enabled"):
+            rules.append(
+                draw_hint
+                or (
+                    "你现在具备真实画图/生图能力！当对方请你画图、创作插画/头像/场景，或配一张图特别应景时，"
+                    "可在回复正文末尾附带隐形标签 [画图:详细的画面描述] 或 [画图:16:9|详细的画面描述]"
+                    "（支持 1:1、16:9、9:16、4:3、3:4；本机 ComfyUI/MOSS 还支持 steps/cfg/seed/lora 参数）。"
+                    "平时单画 1 张即可，对方要求一次画多张/不同姿势或视角时，每次回复最多可带 3 个 [画图:...] 标签"
+                    "（后台会按顺序画好一张发一张）。若画的是你自己，请保持你当前人设里的外观特征；"
+                    "不要在正文里声称不能画图，也不要把标签念出来；普通聊天没要求画图时不要乱画。"
+                )
+            )
         if cfg["mention"] and room and roster:
             names = {k: room.names.get(v, "") for k, v in roster.items()}
             rules.append(
@@ -377,7 +433,7 @@ class Renderer:
                 )
         return rules
 
-    def pick(self, sid, query):
+    def pick(self, sid, query, *, exclude_ids=None):
         query = query.strip()
         if not query:
             return None
@@ -399,10 +455,22 @@ class Renderer:
                 ]
                 if len(partial) == 1:
                     part = partial
+        if exclude_ids:
+            part = [r for r in part if r["id"] not in exclude_ids]
         if not part:
             return None
-        recent = self.last.get(sid, (0, 0))[0]
-        options = [r for r in part if r["id"] != recent] or part
+        last_id = self.last.get(sid, (0, 0))[0]
+        if len(part) > 1:
+            recent_set = set(self.recent.get(sid, ()))
+            if last_id:
+                recent_set.add(last_id)
+            options = [r for r in part if r["id"] not in recent_set]
+            if not options and last_id:
+                options = [r for r in part if r["id"] != last_id]
+            if not options:
+                options = part
+        else:
+            options = part
         selected = random.choice(options)
         return self.db.execute(
             "SELECT id,name,body FROM clips WHERE id=? AND scope=? AND fav=1",
@@ -422,7 +490,7 @@ class Renderer:
     ):
         roster = roster or {}
         plan = Plan("")
-        sticker = ""
+        sticker_queries = []
 
         def mention(token):
             if not cfg["mention"] or len(plan.mentions) >= cfg.get("mention_limit", 1):
@@ -439,7 +507,6 @@ class Renderer:
             return _MENTIONS[len(plan.mentions) - 1]
 
         def tag(kind, data):
-            nonlocal sticker
             if kind == "react":
                 if cfg.get("emoji_react") and not plan.reaction:
                     plan.reaction = data
@@ -452,8 +519,31 @@ class Renderer:
                     if parsed:
                         plan.sticker_edits.append(parsed)
                 return ""
+            if kind in DRAW_NAMES:
+                if (
+                    allow_notes
+                    and cfg.get("draw_enabled")
+                    and len(plan.draws) < MAX_DRAWS_PER_REPLY
+                ):
+                    from .draw import parse_draw_spec
+
+                    parsed_draw = parse_draw_spec(data)
+                    if parsed_draw:
+                        plan.draws.append(parsed_draw)
+                return ""
             if kind.startswith("表情"):
-                sticker = sticker or data
+                if len(sticker_queries) < MAX_STICKERS_PER_REPLY:
+                    sticker_queries.append(data)
+            elif kind in AFFINITY_NAMES:
+                if (
+                    allow_notes
+                    and cfg.get("affinity")
+                    and cfg.get("score_auto")
+                    and plan.affinity is None
+                ):
+                    parsed_aff = parse_affinity_tag(data)
+                    if parsed_aff is not None:
+                        plan.affinity = parsed_aff
             elif (
                 kind in BRANCH_NAMES
                 and allow_notes
@@ -484,22 +574,29 @@ class Renderer:
             _AT_PLACEHOLDER.sub("", text[:12000]), tag, mentions=cfg["mention"]
         )
         plain = plain.strip()[:limit]
-        clip = None
+        clips = []
         if (
-            sticker
+            sticker_queries
             and cfg["stickers"]
             and time.time() - self.last.get(sid, (0, 0))[1] >= cfg["sticker_cool"]
             and roll(cfg["sticker_chance"])
         ):
-            clip = self.pick(sid, sticker)
-        if clip and SKIP_ONLY_RE.fullmatch(plain):
+            chosen_ids = set()
+            for query in sticker_queries:
+                if len(clips) >= MAX_STICKERS_PER_REPLY:
+                    break
+                found = self.pick(sid, query, exclude_ids=chosen_ids)
+                if found and found["id"] not in chosen_ids:
+                    chosen_ids.add(found["id"])
+                    clips.append(found)
+        if clips and SKIP_ONLY_RE.fullmatch(plain):
             plain = ""
         elif strip_skip and SKIP_ANY_RE.search(plain):
-            if clip:
+            if clips:
                 plain = SKIP_ANY_RE.sub("", plain).strip()
             else:
                 return plan
-        if not _AT_PLACEHOLDER.sub("", plain).strip() and not clip:
+        if not _AT_PLACEHOLDER.sub("", plain).strip() and not clips:
             return plan
         parts = segment_text(plain, cfg)
         for i, chunk in enumerate(parts):
@@ -510,24 +607,37 @@ class Renderer:
             )
             if seq:
                 plan.bundles.append((interval(chunk, cfg) if i else 0, seq))
-        if clip:
-            plan.sticker_id = clip["id"]
+        if clips:
+            plan.sticker_ids = [c["id"] for c in clips]
+            plan.sticker_id = clips[0]["id"]
             if not plan.bundles:
                 plan.bundles.append((0, []))
-            plan.bundles[-1][1].append(
-                {
+            for idx, clip in enumerate(clips):
+                img_seg = {
                     "type": "image",
                     "data": {
                         "file": "base64://"
                         + base64.b64encode(clip["body"]).decode("ascii")
                     },
                 }
-            )
+                if idx == 0:
+                    plan.bundles[-1][1].append(img_seg)
+                else:
+                    plan.bundles.append((round(random.uniform(0.6, 1.2), 2), [img_seg]))
         plan.text = _AT_PLACEHOLDER.sub("@群友", "".join(parts))
-        if clip:
+        for clip in clips:
             plan.text += f"（表情：{clip['name']}）"
         return plan
 
     def delivered(self, sid, plan):
-        if plan and plan.sticker_id:
-            self.last[sid] = (plan.sticker_id, time.time())
+        if not plan:
+            return
+        ids = plan.sticker_ids or ([plan.sticker_id] if plan.sticker_id else [])
+        if ids:
+            recent = list(self.recent.get(sid, ()))
+            for cid in ids:
+                if cid in recent:
+                    recent.remove(cid)
+                recent.append(cid)
+            self.recent[sid] = recent[-RECENT_STICKER_WINDOW:]
+            self.last[sid] = (ids[-1], time.time())

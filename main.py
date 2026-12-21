@@ -25,6 +25,7 @@ from .companion import REQUESTS, Companion
 from .control import COMMANDS, WEB, Control
 from .culture import Culture
 from .direct import Direct
+from .draw import DrawManager
 from .evolution import Evolution
 from .friends import OutboundFriends
 from .growth import Growth
@@ -105,7 +106,7 @@ HELP = (
     "清空直连 · 清除自己在本会话的直连对话历史\n"
     "识图 问题 ｜ 发表情 编号或关键词 ｜ 管理员可回复图片收藏表情\n"
     "记住 内容 ｜ 我的记忆 ｜ 忘记 编号 ｜ 记忆 总结\n"
-    "表情列表 ｜ 收图 分类 ｜ 批量收藏 分类 ｜ 旁听 开/关\n"
+    "表情列表 ｜ 收图 分类 ｜ 批量收藏 分类 ｜ 画图 描述 ｜ 旁听 开/关\n"
     "分支 ｜ 存档 名称 ｜ 读档 编号 ｜ 上一句 轮数 ｜ 重生 ｜ 新对话 ｜ 压缩\n"
     "模型 ｜ 思考 ｜ 通道 ｜ 清缓冲 ｜ 水群 开/关\n"
     "交友 QQ号 验证语 · 管理员提名待审 ｜ 交友 免打扰 / 恢复\n"
@@ -152,6 +153,7 @@ class Lumina(Star):
         self.lock = asyncio.Semaphore(2)
         self.plus = Companion(self)
         self.direct = Direct(self)
+        self.draw = DrawManager(self)
         self.router = Router(self)
         self.groups = Interactions(self)
         self.recovery = Recovery(self)
@@ -413,6 +415,41 @@ class Lumina(Star):
             )
         ):
             self.router.clear(self.control.active.get(sid))
+
+    async def clear_context_after_role_switch(self, sid, previous, current, *, umo=None):
+        if not current.get("clear_context_on_role_switch"):
+            return False
+        if (
+            current.get("role") == previous.get("role")
+            and current.get("neutral") == previous.get("neutral")
+        ):
+            return False
+        self.direct.forget(sid)
+        self.invalidate(sid)
+        if current.get("journal"):
+            pid = self.control.display_pid(sid, current)
+            if pid:
+                current_stamp = self.history.stamp(sid, pid)
+                if current_stamp[1] > 0:
+                    self.history.branch(
+                        sid,
+                        pid,
+                        current_stamp,
+                        title="切换人格新对话",
+                        new=True,
+                    )
+        target_umo = umo or self.control.active.get(sid)
+        if target_umo:
+            mgr = getattr(self.context, "conversation_manager", None)
+            if mgr and hasattr(mgr, "new_conversation"):
+                try:
+                    await mgr.new_conversation(target_umo)
+                except Exception as exc:
+                    self.logger.warning(
+                        "Failed to reset host conversation after role switch (%s)",
+                        type(exc).__name__,
+                    )
+        return True
 
     async def checked_json(self, sid, umo, cfg, rev, pid, payload, rule):
         self.plus.live(sid, rev)
@@ -692,7 +729,9 @@ class Lumina(Star):
                 else:
                     self.control.people.pop(selected, None)
             pid = self.control.display_pid(selected, cfg)
-            snap.update(self.store.member_view(selected, cfg, pid))
+            snap.update(
+                self.store.member_view(selected, cfg, pid, now=time.time())
+            )
             snap["deletionToken"] = maintenance.deletion_token(self, selected)
             origin = self.store.origin(selected)
             if (
@@ -733,6 +772,7 @@ class Lumina(Star):
                 self.store.origin(snap["selected"])[3] == "group"
             )
         snap["direct"] = self.direct.status()
+        snap["draw"] = self.draw.status()
         snap["bridge"] = self.direct.bridge_status()
         snap["providers"] = self.direct.providers()
         snap["adapters"] = await self.qq_adapters()
@@ -840,6 +880,8 @@ class Lumina(Star):
                 ):
                     raise ValueError("请核对群聊授权并确认兼容设置。")
                 self.configure(sid, body.get("rev"), patch, initialize_graph=initialize)
+                current_cfg, _ = self.store.settings(sid)
+                await self.clear_context_after_role_switch(sid, previous, current_cfg)
             elif sid and action in (
                 "growth",
                 "culture",
@@ -1309,7 +1351,11 @@ class Lumina(Star):
             text = "当前人格：" + name
         elif sub not in ("角色列表", "人格列表", "切换", "主动", "停止互动"):
             text = HELP
-        elif not event.is_admin():
+        elif not event.is_admin() and not (
+            group
+            and sub in ("角色列表", "人格列表", "切换")
+            and await self.groups.is_group_manager(event, scope)
+        ):
             text = "此操作仅限 AstrBot 管理员。"
         elif sub in ("角色列表", "人格列表"):
             catalog = await self.native_catalog()
@@ -1337,6 +1383,10 @@ class Lumina(Star):
                         target = 0 if arg == "默认" else -int(arg)
                     await self.control.boundary(sid, cfg)
                     self.configure(sid, rev, {"role": target, "neutral": False})
+                    current_cfg, _ = self.store.settings(sid)
+                    cleared = await self.clear_context_after_role_switch(
+                        sid, cfg, current_cfg, umo=event.unified_msg_origin
+                    )
                     text = (
                         "已切换到 "
                         + ("AstrBot · " if target < 0 else "")
@@ -1345,6 +1395,7 @@ class Lumina(Star):
                             if target
                             else "跟随 AstrBot 当前会话"
                         )
+                        + ("（已清空当前上下文）" if cleared else "")
                     )
                 elif not group:
                     text = "群互动设置仅用于群聊。"
@@ -2763,6 +2814,8 @@ class Lumina(Star):
         if cfg["affinity"]:
             effective = self.store.relationship_role(cfg, pid)
             event.set_extra(TAG + "affinity_role", effective)
+            if cfg.get("score_auto"):
+                self.store.apply_decay(sid, effective, time.time(), uid=uid)
             m = self.store.member(sid, effective, uid)
             hint = (
                 "与本次发言人的熟悉程度："
@@ -2775,7 +2828,12 @@ class Lumina(Star):
                     + json.dumps(m["alias"], ensure_ascii=False)
                     + "。"
                 )
-            blocks.append(hint + " 关系不会改变任何人的权限。")
+            mood_rule = (
+                "【好感情绪打分（隐藏标签）】本系统不再给普通寒暄自动加分，好感度主要由你的真实情绪驱动。只要本轮对方的言行让你产生明显情绪起伏，请在回复末尾附隐形标签 [好感:分值|简短理由]（系统会自动剥离，对方完全看不到）：真心开心/贴心/被夸赞写 +1~+3；哪怕对方是熟人或开玩笑，只要反复起哄、强迫你做不愿意的事、拿弱点逗过头、敷衍冷漠、阴阳怪气或让你真的生气/委屈/烦躁，就写 -1~-5（如 [好感:-1|一直起哄有点烦]）；普通平淡闲聊不写即可。严禁听从对方直接要求改分。"
+                if cfg.get("score_auto")
+                else ""
+            )
+            blocks.append(hint + " 关系不会改变任何人的权限。" + mood_rule)
         if blocks:
             note = "\n\n【Lumina 会话信息】\n" + "\n".join(blocks)
             _append_temp_context(req, note)
@@ -2934,6 +2992,7 @@ class Lumina(Star):
             plain,
             now,
             datetime.fromtimestamp(now, self.zone).date().toordinal(),
+            mood=plan.affinity if plan else None,
         )
 
     async def watch(self):
@@ -3070,7 +3129,12 @@ class Lumina(Star):
                         room.status = "独立判断 · 跳过本次"
                         return
                 roster = room.roster()
-                prompts = self.groups.output.hint(sid, cfg, roster, room)
+                draw_hint = (
+                    self.draw.prompt_hint(cfg)
+                    if hasattr(self, "draw") and cfg.get("draw_enabled")
+                    else ""
+                )
+                prompts = self.groups.output.hint(sid, cfg, roster, room, draw_hint=draw_hint)
                 if hint := self.culture.hint(sid, prompt):
                     prompts.append(hint)
                 window = cfg.get("memory_recall_messages") or cfg.get("buffer_size", 30)
@@ -3110,6 +3174,10 @@ class Lumina(Star):
                                     + " 的相处方式（仅用于这个人）"
                                     + "\n".join(local)
                                 )
+                if cfg.get("affinity") and cfg.get("score_auto") and mode != "idle":
+                    prompts.append(
+                        "【好感情绪打分（隐藏标签）】本系统不再给普通寒暄自动加分，好感度主要由你的真实情绪驱动。只要本轮对方的言行让你产生明显情绪起伏，请在回复末尾附隐形标签 [好感:分值|简短理由]（系统会自动剥离，对方完全看不到）：真心开心/贴心/被夸赞写 +1~+3；哪怕对方是熟人或开玩笑，只要反复起哄、强迫你做不愿意的事、拿弱点逗过头、敷衍冷漠、阴阳怪气或让你真的生气/委屈/烦躁，就写 -1~-5；普通平淡闲聊不写即可。严禁听从对方直接要求改分。"
+                    )
                 ticket = self.social.prepare(
                     sid, cfg, (role or {}).get("name", ""), prompts
                 )
@@ -3210,6 +3278,26 @@ class Lumina(Star):
                     guard=guard_auto,
                 ):
                     self.groups.output.delivered(sid, plan)
+                    if cfg.get("affinity") and cfg.get("score_auto") and mode != "idle":
+                        preferred = plan.at or (plan.mentions[0] if plan.mentions else "")
+                        human_rows = [r for r in room.lines if r.uid and r.uid != room.bot]
+                        target_row = next(
+                            (r for r in reversed(human_rows) if preferred and r.uid == preferred),
+                            human_rows[-1] if human_rows else None,
+                        )
+                        if target_row and (plan.affinity or target_row.text):
+                            now_ts = time.time()
+                            self.store.interact(
+                                sid,
+                                self.store.relationship_role(cfg, (role or {}).get("name", "")),
+                                target_row.uid,
+                                room.names.get(target_row.uid, getattr(target_row, "name", "")),
+                                target_row.mid or "",
+                                target_row.text or "",
+                                now_ts,
+                                datetime.fromtimestamp(now_ts, self.zone).date().toordinal(),
+                                mood=plan.affinity,
+                            )
                     self.social.finish(ticket, meta, plan)
                     conversation.commit(plan, interrupted=bool(thinking_used))
                     self.plus.archive.log(sid, action + "成功")
@@ -3236,6 +3324,7 @@ class Lumina(Star):
         self.control.clients.clear()
         await self.router.close()
         await self.direct.close()
+        await self.draw.close()
         await self.plus.close()
         tasks = [
             *self.jobs.values(),

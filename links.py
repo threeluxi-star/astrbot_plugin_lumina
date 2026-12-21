@@ -36,7 +36,7 @@ _META_CONTENT_RE = re.compile(
 _TITLE_RE = re.compile(r"<title[^>]*>([\s\S]{1,300}?)</title>", re.I)
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]")
 _INTERNAL_TAG_RE = re.compile(
-    r"[\[【［]\s*(?:CQ|表情包?|记住印象|记住经历|记住|申请修改人设|修改人设申请|人设修改建议|人设修改|申请调整人设|人设微调|REACT|STICKER|MEMORY)\s*[:：][^\]】］]*[\]】］]",
+    r"[\[【［]\s*(?:CQ|表情包?|记住印象|记住经历|记住|申请修改人设|修改人设申请|人设修改建议|人设修改|申请调整人设|人设微调|画图|生图|绘制|draw|image|REACT|STICKER|MEMORY)\s*[:：][^\]】］]*[\]】］]",
     re.I,
 )
 

@@ -120,6 +120,11 @@ def level(score):
     )
 
 
+DECAY_GRACE_DAYS = 7
+DECAY_FLOOR = 25
+DAY_SEC = 86400
+
+
 def signal(text):
     # Only direct, unquoted human text participates in scoring.
     s = re.sub(
@@ -131,9 +136,14 @@ def signal(text):
         return 0, ""
     for pattern, change, reason in [
         (
-            r"你(?:真是|是|是个|就是个|怎么这么|这个|个)?(?:废物|傻逼|蠢货|垃圾)|滚开|闭嘴吧你",
+            r"你(?:真是|是|是个|就是个|怎么这么|这个|个)?(?:废物|傻逼|蠢货|垃圾|脑残|弱智|智障|煞笔|傻叉|笨蛋)|人工智障|滚开|滚蛋|滚粗|滚吧|给爷爬|爬开|闭嘴|去死|有病吧你|讨厌你|烦死了|别烦我|少管我|关你屁事|少废话|别说话了|不想理你|真下头|真恶心|离我远点|笨死了|好蠢",
             -2,
             "不友善的言语",
+        ),
+        (
+            r"^(?:呵呵+|切+|随便吧?|无所谓|关我屁事|懒得理你|懒得跟你说|爱咋咋地|关我啥事|爱谁谁)[。.~～!！\s]*$",
+            -1,
+            "敷衍冷漠",
         ),
         (
             r"辛苦[你啦了]|给你加油|别灰心|别难过|抱抱你|你已经很棒|陪着你|慢慢来|你也要好好休息",
@@ -150,7 +160,7 @@ def signal(text):
     ]:
         if re.search(pattern, s):
             return change, reason
-    return 1, "日常交流"
+    return 0, "日常交流"
 
 
 class SessionSettings(dict):
@@ -184,11 +194,19 @@ class Store:
           score INTEGER DEFAULT 25,turns INTEGER DEFAULT 0,last INTEGER DEFAULT 0,
           scored INTEGER DEFAULT 0,day INTEGER DEFAULT -1,gain INTEGER DEFAULT 0,
           loss INTEGER DEFAULT 0,last_id TEXT DEFAULT '',rev INTEGER DEFAULT 0,
+          decayed_at INTEGER DEFAULT 0,
           PRIMARY KEY(scope,role,uid));
         CREATE TABLE IF NOT EXISTS changes(
           scope TEXT,role INTEGER,uid TEXT,ts INTEGER,delta INTEGER,reason TEXT);
         CREATE INDEX IF NOT EXISTS history_index ON changes(scope,role,ts);
         """)
+        cols = {
+            r[1] for r in self.db.execute("PRAGMA table_info(members)").fetchall()
+        }
+        if "decayed_at" not in cols:
+            self.db.execute(
+                "ALTER TABLE members ADD COLUMN decayed_at INTEGER DEFAULT 0"
+            )
 
     def ensure(self, platform, bot, kind, peer, label="", default_persona=""):
         key = json.dumps([platform, bot, kind, peer], ensure_ascii=False)
@@ -395,8 +413,46 @@ class Store:
             return cfg["role"]
         return self.native_refs([pid])[pid]
 
-    def member_view(self, sid, cfg, pid):
+    def apply_decay(self, sid, rid, now, uid=""):
+        now_i = int(now)
+        if now_i <= 0:
+            return 0
+        sql = "SELECT uid,score,last,decayed_at FROM members WHERE scope=? AND role=? AND score>? AND last>0"
+        params = [sid, rid, DECAY_FLOOR]
+        if uid:
+            sql += " AND uid=?"
+            params.append(uid)
+        rows = self.db.execute(sql, params).fetchall()
+        total_dropped = 0
+        updates = []
+        for r in rows:
+            anchor = int(r["last"]) + DECAY_GRACE_DAYS * DAY_SEC
+            if now_i <= anchor:
+                continue
+            prev_decay = int(r["decayed_at"] or 0)
+            base = prev_decay if prev_decay > anchor else anchor
+            elapsed_days = (now_i - base) // DAY_SEC
+            if elapsed_days <= 0:
+                continue
+            drop = min(elapsed_days, int(r["score"]) - DECAY_FLOOR)
+            if drop <= 0:
+                continue
+            updates.append((r["uid"], drop, base + elapsed_days * DAY_SEC))
+            total_dropped += drop
+        if updates:
+            with self.db:
+                for m_uid, drop, next_decay in updates:
+                    self.db.execute(
+                        "UPDATE members SET score=score-?,decayed_at=?,rev=rev+1 WHERE scope=? AND role=? AND uid=?",
+                        (drop, next_decay, sid, rid, m_uid),
+                    )
+                    self._record((sid, rid, m_uid), now_i, -drop, "久未联系，略有生疏")
+        return total_dropped
+
+    def member_view(self, sid, cfg, pid, *, now=None):
         rid = self.relationship_role(cfg, pid)
+        if now is not None and cfg.get("affinity") and cfg.get("score_auto"):
+            self.apply_decay(sid, rid, now)
         key = sid, rid
         return dict(
             affinityRole=rid,
@@ -444,10 +500,20 @@ class Store:
             (*key[:2], *key[:2]),
         )
 
-    def interact(self, sid, rid, uid, name, mid, text, now, day):
-        delta, reason = signal(text)
-        if not delta:
+    def interact(self, sid, rid, uid, name, mid, text, now, day, *, mood=None):
+        if mood is not None and type(mood[0]) is int:
+            raw_delta, raw_reason = mood[0], str(mood[1] or "").strip()[:24]
+            delta = max(-5, min(3, raw_delta))
+            reason = raw_reason or (
+                "角色感到开心" if delta > 0 else "角色感到不快" if delta < 0 else "平淡交流"
+            )
+            has_explicit_mood = True
+        else:
+            delta, reason = signal(text)
+            has_explicit_mood = False
+        if not reason and not has_explicit_mood:
             return
+        self.apply_decay(sid, rid, now, uid=uid)
         key = (sid, rid, uid)
         with self.db:
             self.db.execute(
@@ -465,7 +531,7 @@ class Store:
             if delta:
                 self._record(key, now, delta, reason)
             self.db.execute(
-                """UPDATE members SET name=?,score=score+?,turns=turns+1,last=?,scored=?,day=?,gain=?,loss=?,last_id=?,rev=rev+1
+                """UPDATE members SET name=?,score=score+?,turns=turns+1,last=?,scored=?,day=?,gain=?,loss=?,last_id=?,decayed_at=0,rev=rev+1
             WHERE scope=? AND role=? AND uid=?""",
                 (
                     str(name or "")[:40],
@@ -517,9 +583,9 @@ class Store:
             if type(score) is not int or not 0 <= score <= 100:
                 raise ValueError("请填写 0 至 100 的整数")
             self.db.execute(
-                """INSERT INTO members(scope,role,uid,alias,score,rev) VALUES(?,?,?,?,?,1)
-              ON CONFLICT(scope,role,uid) DO UPDATE SET alias=excluded.alias,score=excluded.score,rev=members.rev+1""",
-                (*key, alias, score),
+                """INSERT INTO members(scope,role,uid,alias,score,last,decayed_at,rev) VALUES(?,?,?,?,?,?,0,1)
+              ON CONFLICT(scope,role,uid) DO UPDATE SET alias=excluded.alias,score=excluded.score,last=MAX(members.last,excluded.last),decayed_at=0,rev=members.rev+1""",
+                (*key, alias, score, int(now)),
             )
             self._record(key, now, score - m["score"], "手动调整")
 
